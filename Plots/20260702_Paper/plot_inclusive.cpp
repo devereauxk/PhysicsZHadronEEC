@@ -12,6 +12,7 @@ using namespace std;
 
 #include "CommandLine.h"
 #include "SetStyle.h"
+#include "HybridTables.h"
 
 #include <vector>
 #include <string>
@@ -348,7 +349,20 @@ int main(int argc, char *argv[]) {
     string ppJewelLabel = CL.Get("ppJewelLabel", "JEWEL");
     string pPbJewelFile = CL.Get("pPbJewelFile", "");
     string pPbJewelLabel = CL.Get("pPbJewelLabel", "JEWEL");
+    bool includeHybrid = CL.GetBool("includeHybrid", true);
+    string hybridFile = CL.Get("hybridFile",
+        "/home/kdeverea/PhysicsZHadronEEC/NUMERICAL_TABLES.md");
+    // comma-separated pPb sample columns; first drawn solid, then dashed, dotted, ...
+    string hybridColumnsStr = CL.Get("hybridColumns", "WOn_MOn");
+    vector<string> hybridColumns;
+    {
+        stringstream ss(hybridColumnsStr);
+        string tok;
+        while (getline(ss, tok, ','))
+            if (!tok.empty()) hybridColumns.push_back(tok);
+    }
     int panelMode = CL.GetInt("panelMode", 0);
+    bool showDiffPanel = CL.GetBool("showDiffPanel", true);
     string outputBase = CL.Get("outputBase", "plots/inclusive");
     string systematicsDir = CL.Get("systematicsDir",
         "/home/kdeverea/PhysicsZHadronEEC/Systematics/20260329_pPbSystematics/output");
@@ -375,6 +389,8 @@ int main(int argc, char *argv[]) {
         input_ZPT_files_pbp.push_back(Form("%s/PbPMC_Gen_nominal_%s_ZPT%s", baseDir.c_str(), mcTag.c_str(), zPtRange.c_str()));
     }
     bool ppMCLoaded = false;
+    int ppMCIndex = -1;
+    int pPbMCIndex = -1;
     string file_tag = (doCombine) ? "all" : collisionType;
     gSystem->mkdir(Form("%s/%s", outputBase.c_str(), tag_pp.c_str()), true);
     string output = Form("%s/%s/%s_ZPT%s_trkPT%s_%s", outputBase.c_str(), tag_pp.c_str(), file_tag.c_str(), zPtRange.c_str(), trkPtRange.c_str(), tag.c_str());
@@ -619,6 +635,7 @@ int main(int argc, char *argv[]) {
                 }
                 cout<<"pp MC DeltaPhi integral: "<<hDeltaPhi_ppMC->Integral()<<endl;
                 cout<<"pp MC DeltaEta integral: "<<hDeltaEta_ppMC->Integral()<<endl;
+                ppMCIndex = (int)hDeltaPhi_combined.size();
                 hDeltaPhi_combined.push_back(hDeltaPhi_ppMC);
                 hDeltaEta_combined.push_back(hDeltaEta_ppMC);
                 ppMCLoaded = true;
@@ -634,6 +651,7 @@ int main(int argc, char *argv[]) {
     if (includeMC && hData_ppb.size() > 1 && hData_pbp.size() > 1) {
         auto [hProjX, hProjY] = ProcessCombinedHI(1);
         if (hProjX && hProjY) {
+            pPbMCIndex = (int)hDeltaPhi_combined.size();
             hDeltaPhi_combined.push_back(hProjY);
             hDeltaEta_combined.push_back(hProjX);
             cout<<"DeltaPhi MC combined integral: "<<hProjY->Integral()<<endl;
@@ -715,8 +733,52 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    // ============================
+    // HYBRID pPb predictions (parsed from NUMERICAL_TABLES.md)
+    // ============================
+    vector<int> hybridIndices;
+    vector<string> hybridLoadedLabels;
+    vector<TH1D*> hybridDiffPhi, hybridDiffEta;
+    if (includeHybrid && !hybridFile.empty() && !hybridColumns.empty()) {
+        HybridTables hybridTables;
+        if (!hybridTables.Load(hybridFile)) {
+            cerr << "Warning: could not load HYBRID tables from " << hybridFile << endl;
+        } else if (!hybridTables.Has(zPtRange, trkPtRange, false)
+                || !hybridTables.Has(zPtRange, trkPtRange, true)) {
+            cout << "HYBRID tables have no entry for ZPT " << zPtRange
+                 << " trkPT " << trkPtRange << "; skipping HYBRID curves." << endl;
+        } else {
+            for (size_t k = 0; k < hybridColumns.size(); ++k) {
+                const string &column = hybridColumns[k];
+                TH1D *hPhi = hybridTables.MakeHist(zPtRange, trkPtRange, false,
+                    column, Form("hDeltaPhi_hybrid%zu", k));
+                TH1D *hEta = hybridTables.MakeHist(zPtRange, trkPtRange, true,
+                    column, Form("hDeltaEta_hybrid%zu", k));
+                TH1D *hPhiDiff = hybridTables.MakeDiffHist(zPtRange, trkPtRange, false,
+                    column, Form("hDeltaPhi_hybridDiff%zu", k));
+                TH1D *hEtaDiff = hybridTables.MakeDiffHist(zPtRange, trkPtRange, true,
+                    column, Form("hDeltaEta_hybridDiff%zu", k));
+                if (!hPhi || !hEta || !hPhiDiff || !hEtaDiff) {
+                    cerr << "Warning: HYBRID column " << column << " unavailable, skipping." << endl;
+                    continue;
+                }
+                hybridIndices.push_back((int)hDeltaPhi_combined.size());
+                hDeltaPhi_combined.push_back(hPhi);
+                hDeltaEta_combined.push_back(hEta);
+                hybridDiffPhi.push_back(hPhiDiff);
+                hybridDiffEta.push_back(hEtaDiff);
+                hybridLoadedLabels.push_back(
+                    Form("pPb HYBRID (%s)", HybridTables::ColumnLabel(column).c_str()));
+                cout << "HYBRID (" << column << ") pPb DeltaPhi integral: "
+                     << hPhi->Integral() << endl;
+                cout << "HYBRID (" << column << ") pPb DeltaEta integral: "
+                     << hEta->Integral() << endl;
+            }
+        }
+    }
+
     // build labels and style arrays based on what was loaded
-    // ordering: [0]=pp data, [1]=pPb data, [2]=pp MC (if loaded), [3]=pPb MC (if loaded), [4+]=Jewel (if loaded)
+    // ordering: [0]=pp data, [1]=pPb data, [2]=pp MC (if loaded), [3]=pPb MC (if loaded), [4+]=Jewel (if loaded), then HYBRID (if loaded)
     vector<string> labels = {
         "pp (extrapolated 8.16 TeV)",
         Form("%s (8.16 TeV)", collisionType.c_str())
@@ -734,9 +796,9 @@ int main(int argc, char *argv[]) {
     }
     if (includeMC && input_ZPT_files.size() > 1) {
         labels.push_back("Powheg+EPOS");
-        markerColors.push_back(cmsYellow);
+        markerColors.push_back(cmsPurple);
         markerStyles.push_back(0);
-        lineColors.push_back(cmsYellow);
+        lineColors.push_back(cmsPurple);
         lineStyles.push_back(11);
     }
     if (ppJewelLoaded) {
@@ -752,6 +814,13 @@ int main(int argc, char *argv[]) {
         markerStyles.push_back(0);
         lineColors.push_back(kOrange+7);
         lineStyles.push_back(2);
+    }
+    for (size_t k = 0; k < hybridIndices.size(); ++k) {
+        labels.push_back("");   // legended manually on the DeltaEta plot only
+        markerColors.push_back(kGreen+2);
+        markerStyles.push_back(0);
+        lineColors.push_back(kGreen+2);
+        lineStyles.push_back(11 + (int)k);
     }
 
     // ===========================================
@@ -777,6 +846,24 @@ int main(int argc, char *argv[]) {
     vector<TH1 *> topSystematicsPhi(hDeltaPhi_combined.size(), nullptr);
     vector<TH1 *> differenceSystematicsEta(hDeltaEta_combined.size(), nullptr);
     vector<TH1 *> differenceSystematicsPhi(hDeltaPhi_combined.size(), nullptr);
+    vector<TH1 *> diffOverridesEta(hDeltaEta_combined.size(), nullptr);
+    vector<TH1 *> diffOverridesPhi(hDeltaPhi_combined.size(), nullptr);
+    vector<bool> suppressDiffFlags(hDeltaPhi_combined.size(), false);
+    for (size_t k = 0; k < hybridIndices.size(); ++k) {
+        diffOverridesEta[hybridIndices[k]] = hybridDiffEta[k];
+        diffOverridesPhi[hybridIndices[k]] = hybridDiffPhi[k];
+    }
+    // self-consistent generator difference: Powheg+EPOS (pPb) - Pythia8+MadGraph
+    // (pp); the pp generator curve has no difference-panel entry of its own
+    if (ppMCIndex >= 0 && pPbMCIndex >= 0) {
+        TH1D *hPhiMCDiff = (TH1D*)hDeltaPhi_combined[pPbMCIndex]->Clone("hDeltaPhi_pPbMCDiff");
+        hPhiMCDiff->Add(hDeltaPhi_combined[ppMCIndex], -1);
+        TH1D *hEtaMCDiff = (TH1D*)hDeltaEta_combined[pPbMCIndex]->Clone("hDeltaEta_pPbMCDiff");
+        hEtaMCDiff->Add(hDeltaEta_combined[ppMCIndex], -1);
+        diffOverridesPhi[pPbMCIndex] = hPhiMCDiff;
+        diffOverridesEta[pPbMCIndex] = hEtaMCDiff;
+        suppressDiffFlags[ppMCIndex] = true;
+    }
     int pPbDataIndex = 1;
     if (useSystematics) {
         topSystematicsEta[0] = LoadSystematicHistogram(ppSystematicsFile, "Total_DeltaEta", "PPSystematicsEta");
@@ -812,29 +899,49 @@ int main(int argc, char *argv[]) {
         0,
         false, false, true,
         0.23, resultTextScale, 1.5, 3.0,
-        panelMode
+        panelMode, -1, -1, true, diffOverridesEta, true, 0.13, suppressDiffFlags,
+        showDiffPanel
     );
 
-    if (isLeftPanel) {
-        pResult1->cd();
-        TLatex lumiLatex;
-        lumiLatex.SetNDC();
-        lumiLatex.SetTextFont(42);
-        lumiLatex.SetTextAlign(31);
-        lumiLatex.SetTextSize(plotTextSize);
-        float t1 = pResult1->GetTopMargin();
-        float r1 = pResult1->GetRightMargin();
-        lumiLatex.DrawLatex(1 - r1, 1 - t1 + 0.015,
-            "pPb (pp) 8.16 TeV  174 nb^{-1} (301 pb^{-1})");
-    }
+    // Header: big CMS (no "Preliminary") left-aligned with the frame, lumi as
+    // two lines (one per system) right-aligned with the frame, canvas level
+    auto drawHeader = [&](TCanvas *canv, TPad *p) {
+        canv->cd();
+        double py1 = p->GetAbsYlowNDC();
+        double ph  = p->GetAbsHNDC();
+        double pxl = p->GetAbsXlowNDC();
+        double pw  = p->GetAbsWNDC();
+        double frameTop   = py1 + ph * (1.0 - p->GetTopMargin());
+        double frameLeft  = pxl + pw * p->GetLeftMargin();
+        double frameRight = pxl + pw * (1.0 - p->GetRightMargin());
+        TLatex cmsTex;
+        cmsTex.SetNDC();
+        cmsTex.SetTextFont(61);
+        cmsTex.SetTextSize(0.062);
+        cmsTex.SetTextAlign(11);
+        cmsTex.DrawLatex(frameLeft, frameTop + 0.018, "CMS");
+        TLatex lumiTex;
+        lumiTex.SetNDC();
+        lumiTex.SetTextFont(42);
+        lumiTex.SetTextAlign(31);
+        lumiTex.SetTextSize(0.033);
+        lumiTex.DrawLatex(frameRight, frameTop + 0.062,
+            "pPb #sqrt{s_{NN}} = 8.16 TeV, 175 nb^{-1}");
+        lumiTex.DrawLatex(frameRight, frameTop + 0.015,
+            "pp #sqrt{s} = 5.02 TeV, 302 pb^{-1}");
+    };
+    if (isLeftPanel)
+        drawHeader(cResult1, pResult1);
 
     pResult1->cd();
     if (isLeftPanel) {
-        TLegend* legReflEta = new TLegend(0.62, 0.07, 0.92, 0.19);
+        // bottom-aligned with the HYBRID legend (which sits to its left)
+        float reflY = 0.07f;
+        TLegend* legReflEta = new TLegend(0.62, reflY, 0.92, reflY + 0.12f);
         legReflEta->SetBorderSize(0);
         legReflEta->SetFillStyle(0);
         legReflEta->SetTextFont(42);
-        legReflEta->SetTextSize(0.030 * resultTextScale);
+        legReflEta->SetTextSize(0.036 * resultTextScale);
         TGraph* gRefPPeta = new TGraph(1);
         gRefPPeta->SetMarkerColor(cmsBlue);
         gRefPPeta->SetMarkerStyle(25);
@@ -848,6 +955,35 @@ int main(int argc, char *argv[]) {
         gRefPPbeta->SetLineColor(cmsRed);
         legReflEta->AddEntry(gRefPPbeta, "pPb reflected", "p");
         legReflEta->Draw("SAME");
+
+        // HYBRID curves get their own legend on the DeltaEta plot since the
+        // main curve legend is off-pad here. With a single sample column the
+        // legend is one plain "pPb HYBRID" line; with several, a header line
+        // followed by one entry per sample column
+        if (!hybridIndices.empty()) {
+            bool singleHybrid = (hybridIndices.size() == 1);
+            float legHybHeight = 0.055f
+                * (float)(hybridIndices.size() + (singleHybrid ? 0 : 1));
+            TLegend* legHybEta = new TLegend(0.25, 0.07, 0.55, 0.07f + legHybHeight);
+            legHybEta->SetBorderSize(0);
+            legHybEta->SetFillStyle(0);
+            legHybEta->SetTextFont(42);
+            legHybEta->SetTextSize(0.036 * resultTextScale);
+            legHybEta->SetMargin(0.15);
+            if (!singleHybrid)
+                legHybEta->SetHeader("pPb HYBRID");
+            for (size_t k = 0; k < hybridIndices.size(); ++k) {
+                TGraph* gHyb = new TGraph(1);
+                gHyb->SetLineColor(kGreen+2);
+                gHyb->SetLineStyle(1 + (int)k);
+                gHyb->SetLineWidth(2);
+                legHybEta->AddEntry(gHyb,
+                    singleHybrid ? "pPb HYBRID"
+                                 : HybridTables::ColumnLabel(hybridColumns[k]).c_str(),
+                    "l");
+            }
+            legHybEta->Draw("SAME");
+        }
     }
 
     if (isLeftPanel) {
@@ -855,10 +991,12 @@ int main(int argc, char *argv[]) {
         latex.SetNDC();
         latex.SetTextFont(42);
         latex.SetTextAlign(11);
-        latex.SetTextSize(0.035 * resultTextScale);
+        latex.SetTextSize(0.042 * resultTextScale);
         float labelY1 = 0.82;
-        latex.DrawLatex(0.25, labelY1, Form("|y_{CM}| < 1.935, %s", deltaEtaProjectionLabel.c_str()));
-        labelY1 -= 0.06;
+        latex.DrawLatex(0.25, labelY1, "|y_{CM}| < 1.935");
+        labelY1 -= 0.085;
+        latex.DrawLatex(0.25, labelY1, deltaEtaProjectionLabel.c_str());
+        labelY1 -= 0.075;
         if (zPtRange == "0_500") {
             latex.DrawLatex(0.25, labelY1, "inclusive p_{T}^{Z}");
         } else {
@@ -873,7 +1011,7 @@ int main(int argc, char *argv[]) {
         latexR.SetNDC();
         latexR.SetTextFont(42);
         latexR.SetTextAlign(31);
-        latexR.SetTextSize(0.035 * resultTextScale);
+        latexR.SetTextSize(0.042 * resultTextScale);
         float rMargin1 = pResult1->GetRightMargin();
         latexR.DrawLatex(1 - rMargin1 - 0.04, 0.82, Form("%s < p_{T}^{ch} < %s GeV", trkRange.first.c_str(), trkRange.second.c_str()));
     }
@@ -896,21 +1034,12 @@ int main(int argc, char *argv[]) {
         0,
         false, false, true,
         0.23, resultTextScale, 0.40, 1.0,
-        panelMode
+        panelMode, -1, -1, true, diffOverridesPhi, true, 0.13, suppressDiffFlags,
+        showDiffPanel
     );
 
-    if (isLeftPanel) {
-        pResult2->cd();
-        TLatex lumiLatex2;
-        lumiLatex2.SetNDC();
-        lumiLatex2.SetTextFont(42);
-        lumiLatex2.SetTextAlign(31);
-        lumiLatex2.SetTextSize(plotTextSize);
-        float t2 = pResult2->GetTopMargin();
-        float r2 = pResult2->GetRightMargin();
-        lumiLatex2.DrawLatex(1 - r2, 1 - t2 + 0.015,
-            "pPb (pp) 8.16 TeV  174 nb^{-1} (301 pb^{-1})");
-    }
+    if (isLeftPanel)
+        drawHeader(cResult2, pResult2);
 
     pResult2->cd();
 
@@ -919,7 +1048,7 @@ int main(int argc, char *argv[]) {
         latex2.SetNDC();
         latex2.SetTextFont(42);
         latex2.SetTextAlign(11);
-        latex2.SetTextSize(0.035 * resultTextScale);
+        latex2.SetTextSize(0.042 * resultTextScale);
         float labelY2 = 0.82;
         latex2.DrawLatex(0.25, labelY2, "|y_{CM}| < 1.935");
         labelY2 -= 0.06;
@@ -937,7 +1066,7 @@ int main(int argc, char *argv[]) {
         latexR2.SetNDC();
         latexR2.SetTextFont(42);
         latexR2.SetTextAlign(31);
-        latexR2.SetTextSize(0.035 * resultTextScale);
+        latexR2.SetTextSize(0.042 * resultTextScale);
         float rMargin2 = pResult2->GetRightMargin();
         latexR2.DrawLatex(1 - rMargin2 - 0.04, 0.82, Form("%s < p_{T}^{ch} < %s GeV", trkRange.first.c_str(), trkRange.second.c_str()));
     }
@@ -945,5 +1074,133 @@ int main(int argc, char *argv[]) {
     cResult2->Update();
     cResult2->SaveAs(Form("%s-DeltaPhi-result.pdf", output.c_str()));
 
+    // ── Side-by-side figure: DeltaEta (left) + DeltaPhi (right) ─────────
+    // CMS header, lumi, and kinematic labels live on the phi panel only; the
+    // HYBRID legend entry joins the phi main legend; the eta panel keeps its
+    // projection-window label and the reflected-marker legend
+    {
+        string zPtLabelText = (zPtRange == "0_500") ? "inclusive p_{T}^{Z}"
+            : ((zRange.first == "0")
+                ? Form("p_{T}^{Z} < %s GeV", zRange.second.c_str())
+                : Form("p_{T}^{Z} > %s GeV", zRange.first.c_str()));
 
+        // phi on the left, eta on the right; the eta subpad starts inside the
+        // phi subpad's empty right-border strip to cut the white gap between
+        // the frames
+        TCanvas* cSide = new TCanvas("cSide", "cSide", 1200, 600);
+        TPad* padPhiSide = new TPad("padPhiSide", "", 0.0, 0.0, 0.525, 1.0);
+        TPad* padEtaSide = new TPad("padEtaSide", "", 0.505, 0.0, 1.0, 1.0);
+        padPhiSide->Draw();
+        padEtaSide->Draw();
+
+        padEtaSide->cd();
+        TPad* pSideEta = (TPad*) PlotCMSDiffResultRegion(
+            hDeltaEta_combined, topSystematicsEta, differenceSystematicsEta, "sideEta", labels,
+            lineColors, lineStyles,
+            markerColors, markerStyles,
+            "#Delta y_{ch,Z}", -3.87, 3.87,
+            "d#LT#DeltaN_{ch}#GT/d#Delta y_{ch,Z}", -1, -1,
+            differenceLabel.c_str(), -1, -1,
+            0, 4,
+            0,
+            false, false, true,
+            0.23, resultTextScale, 1.5, 3.0,
+            panelMode, -1, -1, true, diffOverridesEta, true, 0.13, suppressDiffFlags,
+            showDiffPanel
+        );
+
+        // tighten the gap: shrink the eta pads' left margin (0.17 keeps the
+        // lower-pad "pPb - pp" axis title inside the pad)
+        {
+            pSideEta->SetLeftMargin(0.17);
+            pSideEta->Modified();
+            TIter nextSub(padEtaSide->GetListOfPrimitives());
+            TObject *obj;
+            while ((obj = nextSub())) {
+                if (obj->InheritsFrom("TPad") && obj != pSideEta) {
+                    ((TPad*)obj)->SetLeftMargin(0.17);
+                    ((TPad*)obj)->Modified();
+                    break;
+                }
+            }
+        }
+
+        pSideEta->cd();
+        if (isLeftPanel) {
+            TLatex latexE;
+            latexE.SetNDC();
+            latexE.SetTextFont(42);
+            latexE.SetTextAlign(11);
+            latexE.SetTextSize(0.042 * resultTextScale);
+            latexE.DrawLatex(0.24, 0.78, deltaEtaProjectionLabel.c_str());
+
+            // bottom-left corner, mirroring the Z pT label on the phi panel
+            float reflY = 0.05f;
+            TLegend* legReflSide = new TLegend(0.25, reflY, 0.55, reflY + 0.12f);
+            legReflSide->SetBorderSize(0);
+            legReflSide->SetFillStyle(0);
+            legReflSide->SetTextFont(42);
+            legReflSide->SetTextSize(0.036 * resultTextScale);
+            TGraph* gRefPPside = new TGraph(1);
+            gRefPPside->SetMarkerColor(cmsBlue);
+            gRefPPside->SetMarkerStyle(25);
+            gRefPPside->SetMarkerSize(resultTextScale);
+            gRefPPside->SetLineColor(cmsBlue);
+            legReflSide->AddEntry(gRefPPside, "pp reflected", "p");
+            TGraph* gRefPPbside = new TGraph(1);
+            gRefPPbside->SetMarkerColor(cmsRed);
+            gRefPPbside->SetMarkerStyle(24);
+            gRefPPbside->SetMarkerSize(resultTextScale);
+            gRefPPbside->SetLineColor(cmsRed);
+            legReflSide->AddEntry(gRefPPbside, "pPb reflected", "p");
+            legReflSide->Draw("SAME");
+        }
+
+        padPhiSide->cd();
+        vector<string> labelsSidePhi = labelsPhi;
+        for (size_t k = 0; k < hybridIndices.size(); ++k)
+            labelsSidePhi[hybridIndices[k]] = (k == 0) ? "pPb HYBRID" : "";
+        TPad* pSidePhi = (TPad*) PlotCMSDiffResultRegion(
+            hDeltaPhi_combined, topSystematicsPhi, differenceSystematicsPhi, "sidePhi", labelsSidePhi,
+            lineColors, lineStyles,
+            markerColors, markerStyles,
+            "#Delta#varphi_{ch,Z}", -1.5707, 4.7123,
+            "d#LT#DeltaN_{ch}#GT/d#Delta#varphi_{ch,Z}", -1, -1,
+            differenceLabel.c_str(), -1, -1,
+            0, M_PI,
+            0,
+            false, false, true,
+            0.23, resultTextScale, 0.40, 1.0,
+            panelMode, -1, -1, true, diffOverridesPhi, true, 0.13, suppressDiffFlags,
+            showDiffPanel
+        );
+
+        if (isLeftPanel)
+            drawHeader(cSide, pSidePhi);
+
+        pSidePhi->cd();
+        if (isLeftPanel) {
+            TLatex latexP;
+            latexP.SetNDC();
+            latexP.SetTextFont(42);
+            latexP.SetTextAlign(11);
+            latexP.SetTextSize(0.042 * resultTextScale);
+            latexP.DrawLatex(0.25, 0.78, "|y_{CM}| < 1.935");
+            // Z pT selection in the bottom-left corner of the phi panel
+            latexP.DrawLatex(0.25, 0.055, zPtLabelText.c_str());
+        }
+        {
+            TLatex latexPR;
+            latexPR.SetNDC();
+            latexPR.SetTextFont(42);
+            latexPR.SetTextAlign(31);
+            latexPR.SetTextSize(0.042 * resultTextScale);
+            float rMarginS = pSidePhi->GetRightMargin();
+            latexPR.DrawLatex(1 - rMarginS - 0.04, 0.78,
+                Form("%s < p_{T}^{ch} < %s GeV", trkRange.first.c_str(), trkRange.second.c_str()));
+        }
+
+        cSide->Update();
+        cSide->SaveAs(Form("%s-DeltaEtaPhi-result.pdf", output.c_str()));
+    }
 }

@@ -35,7 +35,7 @@ apply this contract strictly.
   to the specific section(s) dispatched to it — must not edit, check typos, or
   reformat other sections. Follows the style contract below.
 
-### Writer style contract (Overleaf `~/OverleafZHadronInPPb/`)
+### Writer style contract (Overleaf `~/ANZHadronInPPb/`)
 
 - **No implementation references**: never mention ROOT files, code variables, script
   names, file paths, tag strings, skim versions, or workflow details. Write at the
@@ -336,9 +336,9 @@ up existing products, source the dictionary and use the exported variables.
     bash plot-central-combined.sh          # → plots/central_combined/
 
   # 6. Copy to Overleaf
-  # overlay → ~/OverleafZHadronInPPb/figures/analysis/combining/
-  # result  → ~/OverleafZHadronInPPb/figures/result/
-  # sys     → ~/OverleafZHadronInPPb/figures/sys/
+  # overlay → ~/ANZHadronInPPb/figures/analysis/combining/
+  # result  → ~/ANZHadronInPPb/figures/result/
+  # sys     → ~/ANZHadronInPPb/figures/sys/
   ```
 - **DEtaRange CLI parameter**: `CorrelationAnalysis.cpp` accepts `--DEtaRange <double>`
   (default 4.0). Creates 12 equal-width DeltaEta bins from `[-range, +range]`.
@@ -569,7 +569,7 @@ up existing products, source the dictionary and use the exported variables.
   and `PLOT_OUTPUT_BASE=plots/central_combined_scan`. Then build composite PDFs:
   `cd overleaf_pdf_composites && /home/kdeverea/opt/tectonic-0.15.0-musl/tectonic <file>.tex`
   for each scan composite TeX file. Outputs are copied to
-  `~/OverleafZHadronInPPb/figures/result/`.
+  `~/ANZHadronInPPb/figures/result/`.
 - **Jackknife note plots**: maintained note-facing result and pPb-vs-PbP comparison
   plots use jackknife statistical uncertainties by default. `central.sh` passes
   `--UseJackknife true` on corrected-data result legs; the pPb-vs-PbP compatibility
@@ -611,17 +611,48 @@ up existing products, source the dictionary and use the exported variables.
 
 ### Paper plotter (20260702_Paper)
 - **Overview**: `Plots/20260702_Paper/` is the current result plotter, superseding
-  `20260213_Central` for note/paper result PDFs. Contains `plot_central_combined.cpp`
-  (`ExecuteResultPlot`), `plot_composite.cpp` (`ExecuteComposite`), and shell
-  drivers `plot-central-combined.sh`, `plot-scan.sh`, `plot-composite.sh`.
+  `20260213_Central` for note/paper result PDFs. Contains `plot_inclusive.cpp`
+  (`ExecuteInclusive`), `plot_composite.cpp` (`ExecuteComposite`), and shell
+  drivers `plot-inclusive.sh`, `plot-scan.sh`, `plot-composite.sh`.
 - **Scan plots**: `plot-scan.sh` uses `_scan`-suffixed tags for both data and MC.
   Output to `plots/scan/`. `INCLUDE_MC` defaults to `false`.
 - **Composite plots**: `plot-composite.sh` produces 3×3 grid PDFs
   (rows: ZPT 0_500/0_30/30_500; cols: trkPT 0.5_2/2_4/4_15) for DeltaPhi and
-  DeltaEta. Output to `plots/composite/`. `INCLUDE_MC` defaults to `false`.
-- **Inclusive result**: `plot-central-combined.sh` with defaults runs inclusive
+  DeltaEta. Output to `plots/composite/`. `INCLUDE_MC` defaults to `true`
+  (pp Pythia8+MadGraph and pPb Powheg+EPOS generator curves). Rows are
+  vertically adjacent: x-axis numbers/title appear only on the bottom row via
+  the `showXAxis` and `topMarginOverride` arguments of
+  `PlotCMSDiffResultRegion`, with per-row pad heights shrunk by
+  `DiffResultRemovedFraction` so all frames keep identical pixel sizes.
+- **Inclusive result**: `plot-inclusive.sh` with defaults runs inclusive
   (ZPT 0_500, trkPT 0.5_15). `INCLUDE_JEWEL=1` adds JEWEL overlay.
   `PLOT_INCLUDE_MC=true` enables Pythia+MadGraph and Powheg+EPOS curves.
+- **HYBRID overlay**: `HybridTables.h` parses the HYBRID pPb prediction tables in
+  `/home/kdeverea/PhysicsZHadronEEC/NUMERICAL_TABLES.md` (ZPT 0_500/0_30/30_500 ×
+  trkPT 0.5_2/2_4/4_15; six sample columns: pp, nPDF, WO_MO, WO_MOn, WOn_MO,
+  WOn_MOn). Both `ExecuteComposite` and `ExecuteInclusive` overlay green pPb
+  HYBRID curves, no uncertainty band (`--includeHybrid`, default true;
+  `--hybridColumns`, a comma-separated column list, default `WOn_MOn,WO_MOn` —
+  first column solid, then dashed, dotted, ...; driver knobs `INCLUDE_HYBRID`,
+  `HYBRID_COLUMNS`). Legend labels are auto-derived from the columns
+  ("pPb HYBRID (wake on, Moliere on)", "pPb HYBRID (wake off, Moliere on)").
+  HYBRID legend placement: composite DeltaPhi — dedicated legend on the top-right
+  panel; composite DeltaEta — dedicated legend on the middle-row right panel (the
+  top-right MC legend keeps only Pythia/Powheg); inclusive DeltaEta — dedicated
+  bottom-left legend (reflected legend shifts up one row); inclusive DeltaPhi —
+  no HYBRID legend entries (curves unlabeled there by choice). Empty strings in
+  the `labels` vector tell `PlotCMSDiffResultRegion` to skip main-legend entries.
+  The lower `pPb - pp` panel shows self-consistent model differences via the
+  `diffOverrides` argument of `PlotCMSDiffResultRegion`: HYBRID(pPb) -
+  HYBRID(pp) and Powheg+EPOS(pPb) - Pythia8+MadGraph(pp); the Pythia pp curve
+  itself is omitted from the difference panel via the `suppressDiff` argument.
+  (`PlotCMSDiffResultRegion` also supports per-curve uncertainty bands through
+  the systematics slots for line-mode entries, currently unused.)
+  Δφ tables are folded on [0, π] and mirrored into the full 12-bin range. The
+  inclusive trkPT `0.5_15` bin is synthesized as the bin-by-bin sum of the three
+  scan bins (exact tiling, common N_Z normalization; errors in quadrature), so
+  the inclusive result plots also carry the HYBRID curve; any other bin absent
+  from the tables is skipped gracefully.
 
 ### Diagnostic / temp study (20260216_temp)
 - **Setup**: `MainAnalysis/20260216_temp/` sources the dictionary, uses official pp
@@ -831,7 +862,7 @@ up existing products, source the dictionary and use the exported variables.
   `pythiaMC_nominal_${OFFICIAL_TAG_PP}_ZPT0_500-nosub.root`; regenerate those before
   trusting the emitted PDF if missing.
 - `MainAnalysis/20260414_pPbPbpCombining/`: see "pPb/PbP combining sandbox" above.
-- `~/OverleafZHadronInPPb/`: analysis-note source tree; main file is `AN-23-ABC.tex`
+- `~/ANZHadronInPPb/`: analysis-note source tree; main file is `AN-23-ABC.tex`
   with sections in `src/*.tex`; figure assets organized by topic under `figures/`
   (`event`, `z_reco/eff`, `tracking`, `tracking/appendix`, `analysis/closure`, etc.).
 
@@ -873,7 +904,8 @@ up existing products, source the dictionary and use the exported variables.
 
 ## Overleaf workflow and structure
 
-- Repo path: `~/OverleafZHadronInPPb/`. Main entry: `AN-23-ABC.tex`. Sections in
+- Repo path: `~/ANZHadronInPPb/` (renamed from `~/OverleafZHadronInPPb/` to avoid
+  confusion with the paper/PAS checkouts). Main entry: `AN-23-ABC.tex`. Sections in
   `src/*.tex`. Figures by topic under `figures/` (`analysis/energy/`,
   `analysis/closure/`, `result/`, `tracking/`, `z_reco/eff/`, etc.).
 - Copy generated PDFs to Overleaf **only when explicitly called for** by user or
@@ -882,7 +914,7 @@ up existing products, source the dictionary and use the exported variables.
 
 Figure-update standards:
 - derive an **explicit manifest** of figures to update from
-  `~/OverleafZHadronInPPb/src/*.tex` — no broad basename matching or global sync;
+  `~/ANZHadronInPPb/src/*.tex` — no broad basename matching or global sync;
 - preserve the **source basename exactly** when copying — do not rename a new
   `ZV6/trkV24` file to an older `ZV5/trkV23` or other stale filename;
 - if a new filename is wanted, update the corresponding `\includegraphics{...}` path
@@ -903,36 +935,44 @@ Concrete method:
 5. Post-copy audit: verify byte-identical copies (sha256), no missing
    `\includegraphics{...}` targets among the changed figures, distinguish unrelated
    pre-existing missing references from those changed in the current task, and
-   confirm `git status --short` in `~/OverleafZHadronInPPb` matches the manifest.
+   confirm `git status --short` in `~/ANZHadronInPPb` matches the manifest.
 
-## Paper and PAS (`~/PaperZHadronInPPb/OverleafV2/`)
+## Paper and PAS (`~/PaperZHadronInPPb/`)
 
-- **Repo path**: `~/PaperZHadronInPPb/OverleafV2/`. Two distinct documents share
-  the same `figures/` directory and `cms-tdr.cls` style class.
-- **Paper**: `HIN-26-007.tex` — the full paper draft. Uses `cms-tdr` class (options
-  set by the TDR build system, not an explicit `\documentclass` line). Sections:
-  Introduction, The CMS detector, Data and simulation samples, Z boson and charged
-  hadron reconstruction, Analysis technique, Systematic uncertainties, Results,
-  Summary. Bibliography via `auto_generated.bib`.
-- **PAS**: `HIN-26-007-PAS.tex` — a Physics Analysis Summary, a distinct shorter
-  document with `\documentclass[...,pas]{cms-tdr}`. Sections mirror the paper but
-  content differs. Both documents reference the same 4 result figures in `figures/`.
-- **Result figures** (referenced identically by both documents):
-  - `figures/all_ZPT0_500_trkPT0.5_15_ZV10_trkV29_nmix10-DeltaPhi-result.pdf` —
-    inclusive DeltaPhi (source: `Plots/20260213_Central/plots/central_combined/`)
-  - `figures/all_ZPT0_500_trkPT0.5_15_ZV10_trkV29_nmix10-DeltaEta-result.pdf` —
-    inclusive DeltaEta
-  - `figures/overleaf_result_scan_signed_deltaphi_combined.pdf` — scan DeltaPhi
-    composite (source: `Plots/20260213_Central/overleaf_pdf_composites/`)
-  - `figures/overleaf_result_scan_signed_deltaeta_combined.pdf` — scan DeltaEta
-    composite
-- **Updating figures**: copy from source and update `\includegraphics{...}` paths
-  in both `HIN-26-007.tex` and `HIN-26-007-PAS.tex`. Use source basenames — do not
-  add version suffixes. Stale old-basename copies (`-1.pdf`, `-2.pdf`) can be
-  removed after confirming no TeX file references them.
-- **Build**: `main.tex` selects which document to compile. Pre-built PDFs
-  (`cms_draft_paper.pdf`, `cms_draft_pas.pdf`, `cms_paper.pdf`, `cms_pas.pdf`) are
-  in the repo root.
+- **Layout**: two CERN GitLab TDR checkouts, an Overleaf working checkout, and
+  latexdiff tooling. The former single `OverleafV2/` checkout is retired.
+  - `PAS/` — Physics Analysis Summary, remote `gitlab.cern.ch/tdr/notes/HIN-26-007`;
+    carries `CADI-Build-PAS_*` tags from CADI builds. **Official store for the PAS,
+    now frozen — do not modify.**
+  - `HIN-26-007/` — paper draft, remote `gitlab.cern.ch/tdr/papers/HIN-26-007`.
+    **Official paper dir — modify only with explicit permission from Kyle.**
+  - `Overleaf/` — Overleaf working copy (remote `git.overleaf.com/6a23fec8...`)
+    holding BOTH documents: `HIN-26-007.tex` (paper, bare content included by
+    `main.tex` with `cmspaper` class option) and `HIN-26-007-PAS.tex` (standalone,
+    `\documentclass[...,pas]{cms-tdr}` in-document). Document type is in-document
+    here, whereas the GitLab repos store bare content and select the type at TDR
+    compile time — when porting content, keep each Overleaf wrapper intact. The
+    Overleaf bib is `auto_generated.bib` (copy of the official `HIN-26-007.bib`).
+    The paper is expected to diverge from the frozen PAS over time. Figures are
+    split by document: `figures/` holds the paper's current figures (refreshed
+    from `Plots/20260702_Paper`), `figures-PAS/` holds the frozen PAS figures —
+    update only `figures/` when refreshing paper plots.
+  - `diff/` — latexdiff tooling (`make_diff.sh`, `build_commit_diff.sh`, bundled
+    `latexdiff`) with output `diff_pas.pdf`. `make_diff.sh` builds both documents
+    through the TDR system (`utils/tdr`, texlive 2017 from `/cvmfs/cms.cern.ch`)
+    before diffing, so content compares are style-consistent.
+- Both checkouts share the same file layout: top-level `HIN-26-007.tex`,
+  `HIN-26-007.bib`, `figures/` (result figures `inclusive-delta{phi,eta}.pdf` and
+  `paper_scan_ZPT{0_500,0_30,30_500}_phieta.pdf`, with versioned snapshots under
+  `figures/v*/`), TDR build via `utils/tdr` with products in `tmp/`.
+- **Updating figures**: copy from the plotter source and keep the established
+  paper basenames (`inclusive-deltaphi.pdf` etc.); update `\includegraphics{...}`
+  if a new name is introduced. Mirror any content change into both checkouts.
+- **GitLab auth**: anonymous fetch works for the notes (PAS) repo; the papers repo
+  requires a valid CERN token / kerberos for fetch and push — renew credentials
+  before syncing either direction.
+- `~/ANZHadronInPPb/` is the analysis note (AN) on Overleaf — a separate
+  document from both the paper and the PAS.
 
 ## Correction-stack order and closure
 

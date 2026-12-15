@@ -1022,10 +1022,38 @@ static int OpenMarkerStyle(int style)
     return 24; // fallback: open circle
 }
 
+// Fraction of a nominal standalone panel height removed by PlotCMSDiffResultRegion
+// when the x-axis strip is suppressed (showXAxis=false) and/or the main-pad top
+// margin is overridden to a smaller value (topMarginOverride >= 0). Grid rows
+// using these options must shrink their pad heights by this fraction so all
+// frames keep identical pixel sizes (grid geometry with borderOverride >= 0).
+double DiffResultRemovedFraction(float textScale, bool showXAxis,
+    double topMarginOverride, double borderTopOverride)
+{
+    SetTDRStyle();
+    double border = 0.06, splitGap = 0.0075;
+    double borderT = (borderTopOverride >= 0) ? borderTopOverride : 0.02;
+    double xStrip = showXAxis ? 0.0 : (0.25 + border - splitGap) * (0.25 * textScale);
+    double topBand = 0.0;
+    if (topMarginOverride >= 0) {
+        double styleTopMargin = gStyle->GetPadTopMargin();
+        double pad1FracNom = (1.0 - borderT) - (0.25 + border + splitGap);
+        topBand = pad1FracNom * (1.0 - (1.0 - styleTopMargin) / (1.0 - topMarginOverride));
+    }
+    return xStrip + topBand;
+}
+
 // Variant of PlotCMSDiffResult that draws data points with filled markers only in
 // [signalXMin, signalXMax] and open markers (+4 in ROOT convention) outside that range.
 // Line-style entries (Powheg MC) are drawn as HIST with no change.
 // panelMode: 0=standalone (default), 1=left, 2=center, 3=right
+// diffOverrides: optional per-hist replacement for the lower-panel difference;
+// when diffOverrides[i] is non-null it is drawn instead of hists[i] - hists[baseline]
+// (used for self-consistent model differences like HYBRID pPb - HYBRID pp).
+// showXAxis=false removes the x-axis number/title strip below the difference
+// frame; topMarginOverride >= 0 replaces the main pad's style top margin (used
+// to make grid rows adjacent). For both, the caller must shorten the enclosing
+// pad by DiffResultRemovedFraction.
 TPad* PlotCMSDiffResultRegion(
     vector<TH1*> hists, vector<TH1*> topSystematics, vector<TH1*> bottomSystematics,
     const char* title, vector<string> labels, vector<Int_t> linecolors, vector<Int_t> linestyles,
@@ -1035,7 +1063,9 @@ TPad* PlotCMSDiffResultRegion(
     int baseline = 0, bool logx = false, bool logy = false, bool errorBars = true, float xLegend = 0.55,
     float textScale = 1.0, float yLegend = -1, float yHeadroom = 1.0,
     int panelMode = 0, double borderOverride = -1, double borderTopOverride = -1,
-    bool showLegend = true)
+    bool showLegend = true, vector<TH1*> diffOverrides = {}, bool showXAxis = true,
+    double topMarginOverride = -1, vector<bool> suppressDiff = {},
+    bool showDiffPanel = true)
 {
     SetTDRStyle();
 
@@ -1045,30 +1075,66 @@ TPad* PlotCMSDiffResultRegion(
     float leftMargin = isLeftOrStandalone ? 0.15 * textScale : 0.04;
     double splitGap = (borderOverride >= 0) ? 0.0075 : 0;
     double borderT = (borderTopOverride >= 0) ? borderTopOverride : ((borderOverride >= 0) ? 0.02 : border);
-    TPad *pad1 = new TPad(title, title, 0, 0.25 + border + splitGap, 1.0 - borderR, 1.0 - borderT);
-    pad1->SetTickx(1);
-    pad1->SetTicky(1);
-    pad1->SetLeftMargin(leftMargin);
-    pad1->SetBottomMargin(0);
-    logy ? pad1->SetLogy() : pad1->SetLogy(0);
-    logx ? pad1->SetLogx() : pad1->SetLogx(0);
-    pad1->Draw();
-    TPad *pad2 = new TPad(title, title, 0, 0, 1.0 - borderR, 0.25 + border - splitGap);
-    pad2->SetTickx(1);
-    pad2->SetTicky(1);
-    pad2->SetLeftMargin(leftMargin);
-    pad2->SetTopMargin(0);
-    pad2->SetBottomMargin(0.25 * textScale);
-    logx ? pad2->SetLogx() : pad2->SetLogx(0);
-    pad2->Draw();
+    // With showXAxis=false the bottom strip (pad2's bottom margin, holding the
+    // x-axis numbers and title) is removed; with topMarginOverride the main
+    // pad's top margin band shrinks accordingly. The remaining regions are
+    // rescaled to fill the pad; frame pixel sizes are preserved when the
+    // enclosing pad is shortened by the same fraction.
+    // xStrip accounts for pad2's bottom margin (x-axis label strip) — only
+    // applies when the diff panel exists; without it, pad1 handles its own
+    // x-axis via its bottom margin.
+    double xStrip = (!showDiffPanel || showXAxis) ? 0.0 : (0.25 + border - splitGap) * (0.25 * textScale);
+    double styleTopMargin = gStyle->GetPadTopMargin();
+    double padTopMargin = (topMarginOverride >= 0) ? topMarginOverride : styleTopMargin;
+    double pad1FracNom = (1.0 - borderT) - (showDiffPanel ? (0.25 + border + splitGap) : 0.0);
+    double topBand = pad1FracNom * (1.0 - (1.0 - styleTopMargin) / (1.0 - padTopMargin));
+    double yMapScale = 1.0 / (1.0 - xStrip - topBand);
+    auto mapY = [&](double y) { return (y - xStrip) * yMapScale; };
+    // pad1-internal text is sized relative to the (now shorter) pad; compensate
+    double p1TextComp = (1.0 - padTopMargin) / (1.0 - styleTopMargin);
+    TPad *pad2 = nullptr;
+    TPad *pad1;
+    if (!showDiffPanel) {
+        pad1 = new TPad(title, title, 0, 0, 1.0 - borderR, mapY(1.0 - borderT - topBand));
+        pad1->SetTickx(1);
+        pad1->SetTicky(1);
+        pad1->SetLeftMargin(leftMargin);
+        pad1->SetTopMargin(padTopMargin);
+        pad1->SetBottomMargin(showXAxis ? 0.12 * textScale : 0.0);
+        logy ? pad1->SetLogy() : pad1->SetLogy(0);
+        logx ? pad1->SetLogx() : pad1->SetLogx(0);
+        pad1->Draw();
+    } else {
+        pad1 = new TPad(title, title, 0, mapY(0.25 + border + splitGap), 1.0 - borderR, mapY(1.0 - borderT - topBand));
+        pad1->SetTickx(1);
+        pad1->SetTicky(1);
+        pad1->SetLeftMargin(leftMargin);
+        pad1->SetTopMargin(padTopMargin);
+        pad1->SetBottomMargin(0);
+        logy ? pad1->SetLogy() : pad1->SetLogy(0);
+        logx ? pad1->SetLogx() : pad1->SetLogx(0);
+        pad1->Draw();
+        pad2 = new TPad(title, title, 0, 0, 1.0 - borderR, mapY(0.25 + border - splitGap));
+        pad2->SetTickx(1);
+        pad2->SetTicky(1);
+        pad2->SetLeftMargin(leftMargin);
+        pad2->SetTopMargin(0);
+        pad2->SetBottomMargin(showXAxis ? 0.25 * textScale : 0.0);
+        logx ? pad2->SetLogx() : pad2->SetLogx(0);
+        pad2->Draw();
+    }
 
+    // entries with an empty label are skipped (legended manually by the caller)
+    int nLegendEntries = 0;
+    for (const string &l : labels)
+        if (!l.empty()) nLegendEntries++;
     float yLeg = (yLegend >= 0) ? yLegend : 0.70f;
-    float legHeight = std::max(0.15f, 0.04f * textScale * (float)hists.size() + 0.03f);
+    float legHeight = std::max(0.15f, 0.04f * textScale * (float)nLegendEntries + 0.03f);
     TLegend* leg = new TLegend(xLegend, yLeg, xLegend + 0.23, yLeg + legHeight);
     leg->SetBorderSize(0);
     leg->SetFillStyle(0);
     leg->SetTextFont(42);
-    leg->SetTextSize((borderOverride >= 0 ? 0.034 : 0.030) * textScale);
+    leg->SetTextSize((borderOverride >= 0 ? 0.034 : 0.036) * textScale);
 
     // Auto Y-range
     double global_min = 1e30, global_max = -1e30;
@@ -1108,11 +1174,18 @@ TPad* PlotCMSDiffResultRegion(
     bool hasDifference = false;
     for (int i = 0; i < (int)hists.size(); i++) {
         if (i == baseline) continue;
+        if (i < (int)suppressDiff.size() && suppressDiff[i]) continue;
         TH1 *hist = hists[i];
         TH1 *syst = (i < (int)bottomSystematics.size()) ? bottomSystematics[i] : nullptr;
-        TH1 *diff = (TH1*)hist->Clone(Form("rangeReg_%s_%d", title, i));
-        diff->Add(hists[baseline], -1);
-        setDifferenceErrors(diff, hist, hists[baseline]);
+        TH1 *diffOverride = (i < (int)diffOverrides.size()) ? diffOverrides[i] : nullptr;
+        TH1 *diff;
+        if (diffOverride != nullptr) {
+            diff = (TH1*)diffOverride->Clone(Form("rangeReg_%s_%d", title, i));
+        } else {
+            diff = (TH1*)hist->Clone(Form("rangeReg_%s_%d", title, i));
+            diff->Add(hists[baseline], -1);
+            setDifferenceErrors(diff, hist, hists[baseline]);
+        }
         for (int bin = 1; bin <= diff->GetNbinsX(); bin++) {
             double value = diff->GetBinContent(bin);
             bool drawStat = errorBars && (linestyles[i] == 0 || linestyles[i] == -1);
@@ -1149,11 +1222,14 @@ TPad* PlotCMSDiffResultRegion(
         if (linestyles[i] == 0) hist->SetLineWidth(3);
         else if (linestyles[i] > 0) hist->SetLineWidth(2);
 
-        hist->GetXaxis()->SetTitle(xTitle);
+        bool showXOnPad1 = !showDiffPanel && showXAxis;
+        hist->GetXaxis()->SetTitle(showXOnPad1 ? xTitle : "");
+        hist->GetXaxis()->SetTitleSize(showXOnPad1 ? 0.05 * textScale * p1TextComp : 0);
+        hist->GetXaxis()->SetLabelSize(showXOnPad1 ? 0.045 * textScale * p1TextComp : 0);
         hist->GetXaxis()->SetRangeUser(xmin, xmax);
         hist->GetYaxis()->SetTitle(isLeftOrStandalone ? yTitle : "");
-        hist->GetYaxis()->SetTitleSize(isLeftOrStandalone ? (borderOverride >= 0 ? 0.055 : 0.05) * textScale : 0);
-        hist->GetYaxis()->SetLabelSize((borderOverride >= 0 ? 0.040 : 0.045) * textScale);
+        hist->GetYaxis()->SetTitleSize(isLeftOrStandalone ? (borderOverride >= 0 ? 0.055 : 0.05) * textScale * p1TextComp : 0);
+        hist->GetYaxis()->SetLabelSize((borderOverride >= 0 ? 0.040 : 0.045) * textScale * p1TextComp);
         hist->GetYaxis()->SetTitleOffset(1.2);
 
         if (ymin < ymax) {
@@ -1202,14 +1278,23 @@ TPad* PlotCMSDiffResultRegion(
             }
 
             // Legend entry: proxy TGraph with filled marker
-            TGraph* legProxy = new TGraph(1);
-            legProxy->SetMarkerColor(markercolors[i]);
-            legProxy->SetMarkerStyle(markerstyles[i]);
-            legProxy->SetMarkerSize(textScale);
-            legProxy->SetLineColor(markercolors[i]);
-            leg->AddEntry(legProxy, labels[i].c_str(), "p");
+            if (!labels[i].empty()) {
+                TGraph* legProxy = new TGraph(1);
+                legProxy->SetMarkerColor(markercolors[i]);
+                legProxy->SetMarkerStyle(markerstyles[i]);
+                legProxy->SetMarkerSize(textScale);
+                legProxy->SetLineColor(markercolors[i]);
+                leg->AddEntry(legProxy, labels[i].c_str(), "p");
+            }
         } else {
             if (linestyles[i] >= 10) {
+                // Optional uncertainty band around the model line (drawn first so
+                // the line stays on top)
+                if (topSyst != nullptr) {
+                    TGraphAsymmErrors *band = BuildSystematicBand(hist, topSyst,
+                        Form("reg_top_band_%s_%d", title, i), linecolors[i]);
+                    if (band != nullptr) band->Draw("2 SAME");
+                }
                 int nB = hist->GetNbinsX();
                 TGraph* gLine = new TGraph(nB);
                 for (int b = 1; b <= nB; b++)
@@ -1218,24 +1303,42 @@ TPad* PlotCMSDiffResultRegion(
                 gLine->SetLineStyle(linestyles[i] - 10);
                 gLine->SetLineWidth(2);
                 gLine->Draw("L SAME");
-                leg->AddEntry(gLine, labels[i].c_str(), "l");
+                if (!labels[i].empty()) {
+                    if (topSyst != nullptr) {
+                        gLine->SetFillColorAlpha(linecolors[i], 0.25);
+                        leg->AddEntry(gLine, labels[i].c_str(), "lf");
+                    } else {
+                        leg->AddEntry(gLine, labels[i].c_str(), "l");
+                    }
+                }
             } else {
                 hist->Draw("HIST SAME");
-                leg->AddEntry(hist, labels[i].c_str(), "l");
+                if (!labels[i].empty())
+                    leg->AddEntry(hist, labels[i].c_str(), "l");
             }
         }
 
         // Lower pad
+        if (!showDiffPanel) continue;
         pad2->cd();
-        if (i != baseline) {
-            TH1* hDiff = (TH1*)hist->Clone(Form("reg_diff_%s_%d", title, i));
-            hDiff->Add(hists[baseline], -1);
-            setDifferenceErrors(hDiff, hist, hists[baseline]);
+        if (i != baseline && !(i < (int)suppressDiff.size() && suppressDiff[i])) {
+            TH1* diffOverride = (i < (int)diffOverrides.size()) ? diffOverrides[i] : nullptr;
+            TH1* hDiff;
+            if (diffOverride != nullptr) {
+                hDiff = (TH1*)diffOverride->Clone(Form("reg_diff_%s_%d", title, i));
+            } else {
+                hDiff = (TH1*)hist->Clone(Form("reg_diff_%s_%d", title, i));
+                hDiff->Add(hists[baseline], -1);
+                setDifferenceErrors(hDiff, hist, hists[baseline]);
+            }
             TH1* bottomSyst = (i < (int)bottomSystematics.size()) ? bottomSystematics[i] : nullptr;
 
-            hDiff->GetXaxis()->SetTitle(xTitle);
-            hDiff->GetXaxis()->SetTitleSize((borderOverride >= 0 ? 0.11 : 0.1) * textScale);
-            hDiff->GetXaxis()->SetLabelSize(0.095 * textScale);
+            // pad2 is shorter when the x strip is removed; scale its text size
+            // fractions up so the rendered pixel size stays unchanged
+            double p2TextComp = showXAxis ? 1.0 : 1.0 / (1.0 - 0.25 * textScale);
+            hDiff->GetXaxis()->SetTitle(showXAxis ? xTitle : "");
+            hDiff->GetXaxis()->SetTitleSize(showXAxis ? (borderOverride >= 0 ? 0.11 : 0.1) * textScale : 0);
+            hDiff->GetXaxis()->SetLabelSize(showXAxis ? 0.095 * textScale : 0);
             hDiff->GetXaxis()->SetTitleOffset(1.0);
             hDiff->GetYaxis()->SetTitle(isLeftOrStandalone ? rTitle : "");
             hDiff->GetYaxis()->CenterTitle(true);
@@ -1243,11 +1346,11 @@ TPad* PlotCMSDiffResultRegion(
                 hDiff->GetYaxis()->SetRangeUser(rmin, rmax);
             else
                 hDiff->GetYaxis()->SetRangeUser(diff_min - diff_margin, diff_max + diff_margin);
-            hDiff->GetYaxis()->SetTitleSize(isLeftOrStandalone ? 0.11 * textScale : 0);
-            hDiff->GetYaxis()->SetLabelSize((borderOverride >= 0 ? 0.088 : 0.06) * textScale);
-            hDiff->GetYaxis()->SetTitleOffset(borderOverride >= 0 ? 0.65 : 0.6);
-            if (borderOverride >= 0)
-                hDiff->GetYaxis()->SetNdivisions(505);
+            hDiff->GetYaxis()->SetTitleSize(isLeftOrStandalone ? 0.11 * textScale * p2TextComp : 0);
+            // standalone: label pixel size matched to the top pad's y numbers
+            hDiff->GetYaxis()->SetLabelSize((borderOverride >= 0 ? 0.088 : 0.091) * textScale * p2TextComp);
+            hDiff->GetYaxis()->SetTitleOffset((borderOverride >= 0 ? 0.65 : 0.6) / p2TextComp);
+            hDiff->GetYaxis()->SetNdivisions(505);
             hDiff->SetLineColor(linecolors[i]);
             hDiff->SetLineStyle(linestyles[i] == 0 ? 1 : (linestyles[i] >= 10 ? linestyles[i] - 10 : linestyles[i]));
             hDiff->SetMarkerColor(markercolors[i]);
@@ -1298,6 +1401,12 @@ TPad* PlotCMSDiffResultRegion(
                         hDiffFrame->SetFillColorAlpha(0, 0);
                         hDiffFrame->Draw("");
                     }
+                    // Optional uncertainty band around the model difference line
+                    if (bottomSyst != nullptr) {
+                        TGraphAsymmErrors *band = BuildSystematicBand(hDiff, bottomSyst,
+                            Form("reg_bottom_band_%s_%d", title, i), linecolors[i]);
+                        if (band != nullptr) band->Draw("2 SAME");
+                    }
                     int nB = hDiff->GetNbinsX();
                     TGraph* gDiffLine = new TGraph(nB);
                     for (int b = 1; b <= nB; b++)
@@ -1312,7 +1421,7 @@ TPad* PlotCMSDiffResultRegion(
                     hDiff->Draw(diffDrawOption);
                 }
 
-                if (bottomSyst != nullptr) {
+                if (bottomSyst != nullptr && linestyles[i] < 10) {
                     TGraphAsymmErrors *band = BuildSystematicBand(hDiff, bottomSyst,
                         Form("reg_bottom_band_%s_%d", title, i), linecolors[i]);
                     if (band != nullptr) band->Draw("2 SAME");
@@ -1346,11 +1455,9 @@ TPad* PlotCMSDiffResultRegion(
         zeroLine->SetLineStyle(1);
         zeroLine->Draw("SAME");
     }
-    if (isLeftOrStandalone && showLegend) {
+    // CMS header is drawn by the caller (custom style, no "Preliminary")
+    if (isLeftOrStandalone && showLegend)
         leg->Draw("SAME");
-        if (borderOverride < 0)
-            AddCMSHeader(pad1, "Preliminary", false);
-    }
 
     return pad1;
 }
